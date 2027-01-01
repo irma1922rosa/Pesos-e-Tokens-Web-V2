@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pesos e Tokens V2 — completa qualquer texto</title>
+<meta name="description" content="Complete qualquer texto por tokens: conversa, história, poema, e-mail, redação, código HTML/CSS/JavaScript/Python, listas e frases. Modelo maior, rodando no seu navegador.">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧠</text></svg>">
+</head>
+<body>
+<header>
+  <h1>🧠 Pesos e Tokens <span class="v2">V2</span></h1>
+  <p class="sub">Agora completa <strong>qualquer texto</strong> — conversa, história, poema, e-mail, redação, código, lista e frase — com um modelo maior, rodando no seu aparelho, sem servidor.</p>
+  <div class="row">
+    <button id="themeBtn" type="button">🌙 Tema escuro</button>
+    <label>Fonte do texto
+      <select id="fontSel">
+        <option value="system">Do aparelho</option>
+        <option value="serif">Serifada (livro)</option>
+        <option value="mono">Monoespaçada</option>
+        <option value="round">Redondinha</option>
+        <option value="cursive">Manuscrita</option>
+      </select>
+    </label>
+    <label>Tamanho <input id="fontSize" type="range" min="14" max="28" value="18"></label>
+  </div>
+</header>
+
+<section class="card" id="modelCard">
+  <h2>Modelo de tokens</h2>
+  <p id="tierInfo">Detectando seu aparelho…</p>
+  <div class="row">
+    <label>Camada do modelo (manual só com a opção abaixo marcada)
+      <select id="tierSel">
+        <option value="auto">Automática (recomendado)</option>
+        <option value="leve">Leve</option>
+        <option value="media">Média</option>
+        <option value="grande">Grande</option>
+        <option value="maxima">Máxima</option>
+      </select>
+    </label>
+  </div>
+  <label class="switchRow">
+    <input type="checkbox" id="powerfulChk">
+    <span>Using a powerful model even at the risk of it crashing</span>
+  </label>
+  <p id="powerfulWarn" class="warn" hidden>⚠️ Escolha manual liberada: o site não vai rebaixar a camada sozinho. Pode travar ou fechar a aba em aparelhos fracos. Ao sair e entrar de novo, tudo volta ao automático seguro.</p>
+  <div class="progressWrap"><div id="loadBar"></div></div>
+  <p id="loadInfo" class="small">O modelo carrega em pedaços, só o que for usado. Depois fica no cache do navegador.</p>
+  <p id="modelError" class="warn" hidden></p>
+  <button id="backAutoBtn" type="button" hidden>Voltar ao automático seguro</button>
+
+  <h3>Contextos da completação</h3>
+  <p class="small">Ligue ou desligue cada domínio. No modo <strong>Tudo junto</strong>, só os contextos ligados participam da mistura. Pelo menos um precisa ficar ligado.</p>
+  <div id="contextToggles" class="ctxGrid"></div>
+  <p id="ctxWarn" class="warn" hidden>⚠️ Pelo menos um contexto precisa ficar ligado.</p>
+</section>
+
+<nav class="tabs">
+  <button data-tab="complete" class="tab active" type="button">✨ Completar qualquer texto</button>
+  <button data-tab="draw" class="tab" type="button">✏️ Desenhar</button>
+  <button data-tab="dict" class="tab" type="button">🔤 Dicionário</button>
+  <button data-tab="lessons" class="tab" type="button">🎓 Aulas</button>
+</nav>
+
+<main>
+<section id="tab-complete" class="tabpanel">
+  <div class="row" id="modeChips"></div>
+  <p id="modeInfo" class="small"></p>
+  <div class="row" id="examples"></div>
+  <div class="row">
+    <label>Tokens por vez <input id="tokCount" type="number" min="1" max="1000" value="60"></label>
+    <label>Repetir vezes <input id="tokRepeat" type="number" min="1" max="20" value="1"></label>
+    <label>Criatividade <input id="temp" type="range" min="20" max="160" value="65"> <span id="tempVal">0,65</span></label>
+  </div>
+  <p class="small">Exemplo: 60 tokens × repetir 3 = 180 tokens no total. Os dois painéis completam ao mesmo tempo, sem misturar.</p>
+  <div class="storiesGrid">
+    <div class="story">
+      <h3>Texto A</h3>
+      <textarea id="textA" rows="12">AQUI ESTÁ UM CÓDIGO HTML DE UM RELÓGIO QUE REALMENTE FUNCIONA NO ANDROID:</textarea>
+      <div class="row">
+        <button id="genA" type="button">▶ Completar A</button>
+        <button id="stopA" type="button" disabled>Parar</button>
+        <button id="copyA" type="button">Copiar</button>
+        <button id="previewA" type="button">👁 Prévia HTML</button>
+      </div>
+      <p id="candA" class="small"></p>
+    </div>
+    <div class="story">
+      <h3>Texto B</h3>
+      <textarea id="textB" rows="12">Era uma vez um menino que morava numa casa</textarea>
+      <div class="row">
+        <button id="genB" type="button">▶ Completar B</button>
+        <button id="stopB" type="button" disabled>Parar</button>
+        <button id="copyB" type="button">Copiar</button>
+        <button id="previewB" type="button">👁 Prévia HTML</button>
+      </div>
+      <p id="candB" class="small"></p>
+    </div>
+  </div>
+  <div id="previewWrap" hidden>
+    <h3>Prévia do HTML gerado</h3>
+    <p class="small">A prévia roda isolada (iframe sandbox, sem acesso a esta página). Aviso honesto: o modelo é estatístico e pode gerar código que <strong>não funciona de verdade</strong> — a prévia é para você ver o que saiu.</p>
+    <iframe id="previewFrame" sandbox="allow-scripts" title="Prévia do HTML gerado"></iframe>
+    <div class="row"><button id="closePreview" type="button">Fechar prévia</button></div>
+  </div>
+  <div class="row">
+    <button id="saveTexts" type="button">💾 Salvar textos neste navegador</button>
+    <button id="shareTexts" type="button">Compartilhar</button>
+    <button id="downloadTexts" type="button">Baixar .txt</button>
+  </div>
+  <p id="saveInfo" class="small"></p>
+</section>
+
+<section id="tab-draw" class="tabpanel" hidden>
+  <div class="drawGrid">
+    <div>
+      <canvas id="drawCanvas" width="280" height="280"></canvas>
+      <div class="row">
+        <button id="clearDraw" type="button">Limpar</button>
+        <button id="randomWeights" type="button">Novos pesos aleatórios</button>
+        <button id="restoreWeights" type="button">Restaurar pesos treinados</button>
+      </div>
+      <p class="small">Desenhe um dígito (0–9) ou uma letra: A E H I L O T U X. Grande e no meio funciona melhor.</p>
+      <div class="row">
+        <label>Ensinar: isto é
+          <select id="teachLabel"></select>
+        </label>
+        <button id="teachBtn" type="button">Treinar com meu desenho</button>
+      </div>
+      <p id="teachInfo" class="small"></p>
+    </div>
+    <div>
+      <p class="bigChar">Palpite: <span id="guessChar">?</span> <span id="guessConf" class="small"></span></p>
+      <div id="bars"></div>
+      <h3>Pesos dos neurônios</h3>
+      <canvas id="weightsCanvas" width="280" height="180"></canvas>
+      <p class="small">Cada quadradinho é um dos 784 pesos de um neurônio da primeira camada. Roxo = peso positivo, amarelo = negativo.</p>
+    </div>
+  </div>
+</section>
+
+<section id="tab-dict" class="tabpanel" hidden>
+  <p>Procure uma palavra no dicionário de tokens da camada geral carregada:</p>
+  <div class="row"><input id="dictSearch" type="search" placeholder="Ex.: coração" autocomplete="off"></div>
+  <ul id="dictResults"></ul>
+</section>
+
+<section id="tab-lessons" class="tabpanel" hidden>
+  <div id="lessons"></div>
+</section>
+</main>
+
+<footer>
+  <p class="small">Modelo estatístico de n-gramas treinado em textos em português de fontes livres (Wikinews, Wikivoyage, Wikilivros, Wikiquote, Wikiversidade e Wikisource — CC BY-SA; livros em domínio público do Project Gutenberg; corpus próprio por domínio). Ele aprendeu padrões, não entende o mundo: pode perder o fio, escrever frases sem sentido e gerar código que não funciona. Não é um LLM como o Muse. Feito para o Ugo. 💛</p>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
