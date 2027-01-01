@@ -34,14 +34,14 @@ const manifest = JSON.parse(fs.readFileSync(path.join(ROOT,'model/manifest.json'
 const shardCache = new Map();
 function loadModel(base, info, kind) {
   const vocab = JSON.parse(fs.readFileSync(path.join(ROOT,base,'vocab.json'),'utf8'));
-  const uni = Buffer.from(fs.readFileSync(path.join(ROOT,base,'unigram.bin.b64'),'utf8'),'base64');
+  const uni = fs.readFileSync(path.join(ROOT,base,'unigram.bin'));
   const idmap = new Map(); vocab.forEach((t,i)=>idmap.set(t,i));
   return {base,vocab,idmap,uni,info,kind};
 }
 function shard(model, order, sh) {
   const key = model.base+'/'+order+'/'+sh;
   if (!shardCache.has(key)) {
-    const b = Buffer.from(fs.readFileSync(path.join(ROOT,model.base,`o${order}-${sh}.bin.b64`),'utf8'),'base64');
+    const b = fs.readFileSync(path.join(ROOT,model.base,`o${order}-${sh}.bin`));
     shardCache.set(key, app.parseShardBuf(b.buffer.slice(b.byteOffset, b.byteOffset+b.byteLength)));
   }
   return shardCache.get(key);
@@ -69,22 +69,28 @@ const general = loadModel('model/maxima', manifest.general.tiers.maxima, 'text')
 function modeModel(id, variant='grande') {
   return loadModel(`model/modes/${id}/${variant}`, manifest.modes[id].variants[variant], manifest.modes[id].kind);
 }
-function generate(parts, prompt, kind, total, seed=42, temp=0.7) {
+function generate(parts, prompt, kind, total, seed=42, temp=0.7, fixed=false, repeats=1) {
   const tokenize = kind==='code'?app.tokenizeCode:app.tokenizeText;
   const detokenize = kind==='code'?app.detokenizeCode:app.detokenizeText;
   let tokens = tokenize(prompt.trim());
-  const recent=[]; const usedContexts=new Set();
-  for (let n=0;n<total;n++) {
-    const merged = app.mergeCandidates(parts.map(p=>{
-      const c = candidates(p.model, tokens);
-      return {context:p.context, weight:p.weight, list:c.list};
-    }));
-    const {token, probs} = app.pickToken(merged, temp, recent.slice(-8), rng(seed+n));
-    const chosen = probs.find(([t])=>t===token);
-    if (chosen) chosen[2].forEach(c=>usedContexts.add(c));
-    tokens.push(token); recent.push(token);
+  const generated=[]; const usedContexts=new Set();
+  const perRepeat = Math.floor(total/repeats);
+  let n=0;
+  for (let rep=0;rep<repeats;rep++) {
+    for (let k=0;k<perRepeat;k++,n++) {
+      // texto acumulado: tokens nunca zera entre repetições
+      const merged = app.mergeCandidates(parts.map(p=>{
+        const c = candidates(p.model, tokens);
+        return {context:p.context, weight:p.weight, list:c.list};
+      }));
+      const {token, probs} = app.pickToken(merged, temp, generated.slice(-8), rng(seed+n),
+        {fixed, kind, history:generated});
+      const chosen = probs.find(([t])=>t===token);
+      if (chosen) chosen[2].forEach(c=>usedContexts.add(c));
+      tokens.push(token); generated.push(token);
+    }
   }
-  return {text:detokenize(tokens), tokens, usedContexts};
+  return {text:detokenize(tokens), tokens, generated, usedContexts};
 }
 
 for (const [mode,prompt] of [['poema','ESCREVA UM POEMA SOBRE A LUA:'],
@@ -123,6 +129,62 @@ for (const [mode,prompt] of [['poema','ESCREVA UM POEMA SOBRE A LUA:'],
   const a=generate([{context:'poema',weight:6,model:modeModel('poema')}],'No silêncio da noite eu vejo','text',40,21);
   const b=generate([{context:'codigo-js',weight:6,model:modeModel('codigo-js')}],'function somar(a, b) {','code',40,22);
   ok(a.text!==b.text&&b.text.includes('function'),'duas completacoes independentes');
+}
+/* ----- Local token model "fixed" ----- */
+ok(app.isDirtyToken('jpg',null,'text')===true,'fixed bloqueia extensao jpg');
+ok(app.isDirtyToken('png','foto','text')===true,'fixed bloqueia png');
+ok(app.isDirtyToken('html','pagina','text')===false,'html como assunto nao bloqueia');
+ok(app.isDirtyToken('html','.','text')===true,'nome.html bloqueia');
+ok(app.isDirtyToken('substantivo','(','text')===true,'fixed bloqueia (substantivo)');
+ok(app.isDirtyToken(';.','palavra','text')===true,'fixed bloqueia pontuacao solta ;.');
+ok(app.isDirtyToken('...','palavra','text')===false,'reticencias legitimas ficam');
+ok(app.isDirtyToken('jpg','.','code')===false,'em codigo .jpg e legitimo');
+ok(app.isDirtyToken('coração',null,'text')===false,'palavra normal passa');
+{
+  const merged=[['jpg',10,['historia']],['coração',1,['historia']],['substantivo',5,['historia']]];
+  const kept=app.filterDirtyCandidates(merged,['foto'],'text').map(([t])=>t);
+  ok(kept.length===1&&kept[0]==='coração','filtro remove sujos dos candidatos',kept.join(','));
+  const allDirty=app.filterDirtyCandidates([['jpg',1,[]]],[],'text');
+  ok(allDirty.length===1,'se todos sujos, nao trava a geracao');
+}
+ok(app.repetitionPenalty('xícara',[],'text')===0,'sem historico, sem penalidade');
+ok(app.repetitionPenalty('xícara',['xícara'],'text')>1.5,'repetiu agorinha: penalidade forte');
+ok(app.repetitionPenalty('xícara',['xícara','de','arroz','xícara'],'text')>
+   app.repetitionPenalty('xícara',['xícara','de','arroz'],'text'),'repetir mais penaliza mais');
+ok(app.repetitionPenalty('de',['de'],'text')<app.repetitionPenalty('xícara',['xícara'],'text'),
+   'palavra de ligacao penaliza pouco');
+ok(app.repetitionPenalty('div',['div'],'code')<0.5,'em codigo penalidade bem leve');
+ok(app.repetitionPenalty('xícara',Array(31).fill('outra').concat(['xícara']),'text')>0,
+   'janela olha os ultimos 30 gerados');
+{
+  // contagem exata com fixed ligado e desligado, com repeticoes acumuladas
+  const prompt='Receita de bolo de chocolate\n\nIngredientes:';
+  const parts=[{context:'lista',weight:6,model:modeModel('lista')},
+               {context:'historia',weight:1,model:general}];
+  const before=app.tokenizeText(prompt).length;
+  const off=generate(parts,prompt,'text',90,7,0.7,false,3);
+  const on=generate(parts,prompt,'text',90,7,0.7,true,3);
+  ok(off.tokens.length===before+90,'contagem exata fixed desligado (30x3=90)');
+  ok(on.tokens.length===before+90,'contagem exata fixed ligado (30x3=90)');
+  console.log('--- receita fixed DESLIGADO ---\n'+off.text+'\n--- receita fixed LIGADO ---\n'+on.text+'\n--- fim ---');
+  const countRep=(arr)=>{const c={};let m=0,mt='';for(const t of arr){
+    if(!/^[a-zà-öø-ÿ]{3,}$/.test(t)) continue;
+    c[t]=(c[t]||0)+1;if(c[t]>m){m=c[t];mt=t;}}return mt+' x'+m;};
+  console.log('palavra de conteudo mais repetida: desligado',countRep(off.generated),'| ligado',countRep(on.generated));
+  const dirtyOn=on.generated.filter((t,i)=>app.isDirtyToken(t,i?on.generated[i-1]:null,'text'));
+  ok(dirtyOn.length===0,'fixed ligado nao gera token sujo',dirtyOn.join(','));
+}
+{
+  // loop forcado: candidato repetido perde para o novo com fixed ligado
+  const merged=[['xícara',100,['lista']],['manteiga',10,['lista']]];
+  const hist=['1','xícara','de','arroz','2','xícara','de','farinha','3','xícara'];
+  let picksOff=0,picksOn=0;
+  for(let s=0;s<200;s++){
+    if(app.pickToken(merged,0.7,hist.slice(-8),rng(1000+s),{fixed:false,kind:'text',history:hist}).token==='xícara') picksOff++;
+    if(app.pickToken(merged,0.7,hist.slice(-8),rng(1000+s),{fixed:true,kind:'text',history:hist}).token==='xícara') picksOn++;
+  }
+  console.log('loop xicara: escolhida',picksOff,'/200 desligado,',picksOn,'/200 ligado');
+  ok(picksOn<picksOff,'penalidade quebra o loop de repeticao');
 }
 let totalBytes=0, fileCount=0, largest=0, largestName='';
 (function walk(dir){

@@ -46,6 +46,11 @@
     <span>Using a powerful model even at the risk of it crashing</span>
   </label>
   <p id="powerfulWarn" class="warn" hidden>⚠️ Escolha manual liberada: o site não vai rebaixar a camada sozinho. Pode travar ou fechar a aba em aparelhos fracos. Ao sair e entrar de novo, tudo volta ao automático seguro.</p>
+  <label class="switchRow">
+    <input type="checkbox" id="fixedChk" checked>
+    <span>Local token model "fixed"</span>
+  </label>
+  <p class="small">Correções só no código de geração, sem reconstruir o modelo: bloqueia candidatos que são extensão de arquivo (jpg, png…), pontuação solta (;.) e marcação de dicionário ((substantivo)); penaliza repetir quem já apareceu nos últimos 30 tokens gerados; e a cada repetição o modelo lê todo o texto acumulado. Desmarque para comparar com o comportamento anterior. Ao reentrar no site, volta marcado.</p>
   <div class="progressWrap"><div id="loadBar"></div></div>
   <p id="loadInfo" class="small">O modelo carrega em pedaços, só o que for usado. Depois fica no cache do navegador.</p>
   <p id="modelError" class="warn" hidden></p>

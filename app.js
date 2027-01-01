@@ -158,11 +158,63 @@ function mergeCandidates(parts){
   }
   return Array.from(acc.entries()).map(([tok,v])=>[tok,v.p,Array.from(v.from)]);
 }
-function pickToken(merged,temperature,recent,rng){
+/* ---------- correções "fixed" (só código de geração, sem reconstruir o modelo) ---------- */
+/* 1) "Limpeza do dataset" em tempo de geração: candidatos que são extensão de
+   arquivo, pontuação solta ou marcação de dicionário são bloqueados antes do
+   sorteio, usando o vocabulário/contextos que já existem. */
+const DIRTY_EXTENSIONS=new Set(['jpg','jpeg','png','gif','svg','webp','bmp','tiff',
+  'pdf','mp3','mp4','wav','ogg','zip','rar','exe','dll','doc','docx','xls','xlsx',
+  'ppt','pptx','odt','epub','mobi','djvu','webm','avi','mov','mkv','flac','midi',
+  'swf','ico','ttf','woff','txt','xml','json','htm','asp','aspx','jsp','mid','cur']);
+const FILENAME_EXTENSIONS=new Set([...DIRTY_EXTENSIONS,'html','css','js','php']);
+const DICT_MARKERS=new Set(['substantivo','verbo','adjetivo','advérbio','adverbio',
+  'pronome','preposição','preposicao','conjunção','conjuncao','interjeição',
+  'interjeicao','artigo','numeral','transitivo','intransitivo','etimologia',
+  'sinônimo','sinonimo','antônimo','antonimo']);
+const STRAY_PUNCT_RE=/^[.!?…;:,]{2,}$/;
+function isDirtyToken(token,prevToken,kind){
+  if(kind==='code') return false; // em código, .jpg/.png/tags são legítimos
+  const t=String(token).toLowerCase();
+  if(DIRTY_EXTENSIONS.has(t)||DICT_MARKERS.has(t)||t==='notoc') return true;
+  if(STRAY_PUNCT_RE.test(t)&&t!=='...'&&t!=='…') return true;
+  if(prevToken==='.'&&FILENAME_EXTENSIONS.has(t)) return true; // nome.extensão
+  return false;
+}
+function filterDirtyCandidates(merged,history,kind){
+  const prev=history&&history.length?history[history.length-1]:null;
+  const kept=merged.filter(([tok])=>!isDirtyToken(tok,prev,kind));
+  return kept.length?kept:merged;
+}
+/* 2) Penalidade de repetição: divide a probabilidade de quem já apareceu nos
+   últimos 30 tokens gerados (no log, subtrai). Texto: forte em palavra de
+   conteúdo, leve em palavra de ligação/pontuação. Código: bem leve, porque
+   tags e símbolos repetem legitimamente. */
+const FUNCTION_WORDS=new Set(['de','a','o','e','que','do','da','em','para','um','uma',
+  'os','as','com','é','no','na','por','se','ao','à','dos','das','nos','nas','ou','mas',
+  'como','mais','muito','já','eu','você','ele','ela','meu','minha','seu','sua','isso']);
+function repetitionPenalty(token,history,kind){
+  const window=(history||[]).slice(-30);
+  let count=0,lastAt=-1;
+  window.forEach((t,i)=>{ if(t===token){count++;lastAt=i;} });
+  if(!count) return 0;
+  let base;
+  if(kind==='code') base=0.18;
+  else if(/^[^\wà-öø-ÿ]+$/i.test(token)||FUNCTION_WORDS.has(String(token).toLowerCase())) base=0.35;
+  else if(/^\d/.test(token)) base=0.9;
+  else base=1.5;
+  let penalty=base*(1+0.7*(count-1));
+  if(window.length-1-lastAt<5) penalty+=0.5*base; // repetiu agorinha: pesa mais
+  return Math.min(penalty,base*3.5);
+}
+function pickToken(merged,temperature,recent,rng,opts){
   rng=rng||Math.random;
+  opts=opts||{};
+  const history=opts.history||recent||[];
+  if(opts.fixed) merged=filterDirtyCandidates(merged,history,opts.kind);
   const scored=merged.map(([tok,p,from])=>{
     let s=Math.log(p+1e-12)/temperature;
-    if(recent.includes(tok)) s-=(tok==='-'||tok==='—')?4:1.2;
+    if(opts.fixed) s-=repetitionPenalty(tok,history,opts.kind);
+    else if(recent.includes(tok)) s-=(tok==='-'||tok==='—')?4:1.2;
     return [tok,s,from];
   });
   const max=Math.max(...scored.map(x=>x[1]));
@@ -223,7 +275,8 @@ function lookupShard(shard,ctxIds){
 }
 if(typeof module!=='undefined'&&module.exports){
   module.exports={chooseTier,resolveTier,tokenizeText,tokenizeCode,detokenizeText,detokenizeCode,
-    detectIntent,mergeCandidates,pickToken,canDisableContext,extractHtml,parseShardBuf,lookupShard,TIERS,CONTEXTS,MODES};
+    detectIntent,mergeCandidates,pickToken,canDisableContext,extractHtml,parseShardBuf,lookupShard,
+    isDirtyToken,filterDirtyCandidates,repetitionPenalty,TIERS,CONTEXTS,MODES};
 }
 
 /* ---------- navegador ---------- */
@@ -358,7 +411,10 @@ async function generate(which){
   const plan=await planGeneration(currentMode,ta.value);
   if(!plan.parts.length){ $('cand'+which).textContent=plan.note; return; }
   st.running=true; $('gen'+which).disabled=true; $('stop'+which).disabled=false;
-  const total=Math.max(1,parseInt($('tokCount').value||'60',10))*Math.max(1,parseInt($('tokRepeat').value||'1',10));
+  const perRepeat=Math.max(1,parseInt($('tokCount').value||'60',10));
+  const repeats=Math.max(1,parseInt($('tokRepeat').value||'1',10));
+  const total=perRepeat*repeats;
+  const fixed=$('fixedChk').checked;
   const temperature=Math.max(0.05,parseInt($('temp').value,10)/100);
   const models={};
   try{
@@ -368,27 +424,36 @@ async function generate(which){
   const detokenize=plan.kind==='code'?detokenizeCode:detokenizeText;
   let tokens=tokenize(ta.value.trim());
   if(!tokens.length) tokens=plan.kind==='code'?['<!DOCTYPE']:['era'];
-  const prefix=ta.value.trim();
-  const recent=[];
+  const generated=[];
   try{
-    for(let n=0;n<total&&st.running;n++){
-      const parts=[];
-      let maxOrder=1;
-      for(const p of plan.parts){
-        const c=await candidatesFor(models[p.context],tokens);
-        maxOrder=Math.max(maxOrder,c.order);
-        parts.push({context:p.context,weight:p.weight,list:c.list});
+    /* 3) Texto acumulado a cada repetição: "tokens" guarda o texto inteiro
+       (começo + tudo que já foi gerado) e nunca é zerado entre repetições;
+       o contexto do n-grama sai dele e, no modo fixed, a penalidade de
+       repetição olha o histórico completo dos tokens gerados. */
+    let n=0;
+    for(let rep=0;rep<repeats&&st.running;rep++){
+      for(let k=0;k<perRepeat&&st.running;k++,n++){
+        const parts=[];
+        let maxOrder=1;
+        for(const p of plan.parts){
+          const c=await candidatesFor(models[p.context],tokens);
+          maxOrder=Math.max(maxOrder,c.order);
+          parts.push({context:p.context,weight:p.weight,list:c.list});
+        }
+        const merged=mergeCandidates(parts);
+        const {token,probs}=pickToken(merged,temperature,generated.slice(-8),Math.random,
+          {fixed,kind:plan.kind,history:generated});
+        tokens.push(token); generated.push(token);
+        ta.value=detokenize(tokens);
+        ta.scrollTop=ta.scrollHeight;
+        const top=probs.slice().sort((a,b)=>b[1]-a[1]).slice(0,4)
+          .map(([t,p])=>(t==='\n'?'↵':t)+' '+(p*100).toFixed(0)+'%').join(' · ');
+        $('cand'+which).textContent=(plan.note?plan.note+' ':'')+'Token '+(n+1)+' de '+total+
+          (repeats>1?' (repetição '+(rep+1)+' de '+repeats+', com o texto acumulado)':'')+
+          (fixed?' · fixed ligado':'')+
+          ' (contexto de até '+maxOrder+' tokens). Candidatos: '+top;
+        await new Promise(r=>setTimeout(r,25));
       }
-      const merged=mergeCandidates(parts);
-      const {token,probs}=pickToken(merged,temperature,recent.slice(-8));
-      tokens.push(token); recent.push(token);
-      ta.value=detokenize(tokens);
-      ta.scrollTop=ta.scrollHeight;
-      const top=probs.slice().sort((a,b)=>b[1]-a[1]).slice(0,4)
-        .map(([t,p])=>(t==='\n'?'↵':t)+' '+(p*100).toFixed(0)+'%').join(' · ');
-      $('cand'+which).textContent=(plan.note?plan.note+' ':'')+'Token '+(n+1)+' de '+total+
-        ' (contexto de até '+maxOrder+' tokens). Candidatos: '+top;
-      await new Promise(r=>setTimeout(r,25));
     }
   }catch(e){ showModelError(e); }
   st.running=false; $('gen'+which).disabled=false; $('stop'+which).disabled=true;
@@ -605,6 +670,7 @@ const LESSONS=[
  ['O código gerado funciona?','Às vezes sim, às vezes não. O modelo aprendeu padrões de código, não lógica de verdade. Use a Prévia HTML para testar na hora, isolada do resto da página.'],
  ['O que são pesos?','Pesos são os números que a rede neural ajusta no treino. Na aba Desenhar, cada neurônio tem 784 pesos, um para cada pixel. Peso aleatório = palpite aleatório; peso treinado = padrão aprendido.'],
  ['Temperatura','Controla o sorteio do próximo token: temperatura baixa escolhe quase sempre o mais provável; alta espalha as chances e fica mais criativo e maluco.'],
+ ['Local token model "fixed"','Botão de correções só no código de geração, sem reconstruir o modelo: (1) candidatos que são extensão de arquivo (jpg, png…), pontuação solta (;.) ou marcação de dicionário ((substantivo)) são bloqueados antes do sorteio; (2) penalidade de repetição: quem já apareceu nos últimos 30 tokens gerados perde probabilidade, para não entrar em loop tipo “1 xícara de arroz, 2 xícaras de farinha” (em código a penalidade é bem leve, porque tags repetem de verdade); (3) a cada repetição, o modelo lê todo o texto acumulado, não só o pedaço novo. Desmarque para comparar com o comportamento anterior. Ao reentrar no site, volta marcado.'],
  ['Limite honesto','Este modelo estatístico aprendeu padrões em textos em português. Ele não entende o mundo, não sabe fatos, pode perder o fio e gerar código que não funciona. Modelos como o Muse têm bilhões de pesos e atenção; aqui são milhões de contextos contados, rodando no seu navegador.'],
 ];
 function renderLessons(){
@@ -627,6 +693,7 @@ function preview(which){
 function init(){
   $('tierSel').value='auto';
   $('powerfulChk').checked=false; // nunca persiste
+  $('fixedChk').checked=true; // correção ligada por padrão; não persiste
   if(store.get('pt2-dark',false)) document.body.classList.add('dark');
   const font=store.get('pt2-font',null);
   if(font){$('fontSel').value=font.f;$('fontSize').value=font.s;}

@@ -57,6 +57,33 @@ Site total: ~180 MB, ~420 arquivos, maior arquivo ~3,8 MB.
 - Se o carregamento falhar com a opção marcada, o site mostra o erro e
   oferece voltar ao automático, sem recarregar em loop.
 
+### Botão `Local token model "fixed"`
+
+Correções aplicadas **só no código de geração** — o modelo não foi
+reconstruído e nenhum arquivo do modelo mudou (mesmo tamanho de site):
+
+1. **“Limpeza do dataset” em tempo de geração**: antes do sorteio do próximo
+   token, candidatos que são extensão de arquivo (`jpg`, `png`, `pdf`…),
+   pontuação solta (`;.`, `..`, `?!`…) ou marcação de dicionário
+   (`substantivo`, `verbo`, `advérbio`…), além de `nome.extensão`, são
+   bloqueados usando o vocabulário/contextos que já existem. Em código o
+   filtro não vale (`.jpg`, tags etc. são legítimos).
+2. **Penalidade de repetição**: a probabilidade de quem já apareceu nos
+   últimos 30 tokens gerados é dividida (penalidade maior a cada repetição e
+   se repetiu agorinha), para impedir loops tipo “1 xícara de arroz,
+   2 xícaras de farinha”. Em texto a penalidade é forte em palavra de
+   conteúdo e leve em palavra de ligação/pontuação; em código é bem leve,
+   porque tags e símbolos repetem legitimamente.
+3. **Texto acumulado a cada repetição**: no loop “Repetir vezes”, o modelo
+   considera todo o texto gerado até o momento como contexto (dentro da
+   ordem do n-grama) e o histórico completo para a penalidade — nunca só o
+   pedaço novo isolado.
+
+- **Marcado** (padrão): as três correções valem.
+- **Desmarcado**: comportamento anterior, para comparar.
+- Ao sair e entrar de novo, volta **marcado** (não persiste), seguindo o
+  padrão do botão poderoso.
+
 ## Como publicar as duas versões (GitHub → Cloudflare Pages)
 
 Forma mais simples e recomendada: **dois projetos no Cloudflare Pages**, um
